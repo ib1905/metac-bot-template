@@ -1,3 +1,42 @@
+# deepclock-bot
+
+A forecasting bot for the Metaculus FutureEval tournaments, forked from the Metaculus bot template. It runs on GitHub Actions with no person in the loop: nobody reads its output on open questions or adjusts a forecast.
+
+## How it forecasts
+
+1. **Picks questions.** Each scheduled run lists the open questions of the tournaments it is set to enter, drops the ones it has already answered, and takes the ones that close soonest, up to a fixed number per run.
+2. **Researches.** For each question it runs one web search through Keenable and keeps the results as a research report.
+3. **Forecasts.** A language model reads the question, its resolution criteria and fine print, and the research report, then reasons to a forecast. This is done several times per question, independently.
+4. **Combines.** A smaller model reads each answer into a number, an option list or a set of percentiles. The template's aggregation then combines them into one forecast (the median, for a yes/no question).
+5. **Posts.** The forecast and its reasoning are posted to Metaculus from the bot account.
+
+The prompts are the template's, unchanged so far. What differs from the template is in `deepclock_config.py`:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `BOT_FORECASTER` | `openrouter/anthropic/claude-sonnet-5.6` | Model that writes each forecast |
+| `BOT_HELPER` | `openrouter/anthropic/claude-haiku-5.5` | Model that reads answers into numbers |
+| `BOT_RESEARCHER` | `keenable` | Research source |
+| `BOT_PREDICTIONS_PER_QUESTION` | `3` | Independent forecasts per question |
+| `BOT_TOURNAMENTS` | `minibench` | `minibench`, `seasonal`, or both separated by a comma |
+| `BOT_MAX_QUESTIONS_PER_RUN` | `8` | Most questions one scheduled run takes |
+| `BOT_MAX_TEST_QUESTIONS` | `4` | Questions the "Test Bot" run takes |
+| `BOT_MIN_CREDIT_USD` | `1.00` | A run is skipped when less than this is left under the OpenRouter key's limit |
+
+An environment variable of the same name overrides a default. The workflows pass repository variables through, so a setting can be changed in `Settings → Secrets and variables → Actions → Variables` without editing code.
+
+## Spending guard
+
+Before any model call, the bot asks OpenRouter how much is left under its key's credit limit. Below the floor it stops and posts nothing. This only works when the key was created **with a credit limit**; a key without one reports no figure, and then the prepaid balance is the only cap. Keep auto top-up off.
+
+The Metaculus Cup workflow does nothing unless the repository variable `BOT_ENABLE_METACULUS_CUP` is `true`.
+
+Checks for the settings and the guard: `uv run python -m unittest test_deepclock_config -v`
+
+---
+
+The rest of this file is the template's own README.
+
 # Simple Metaculus forecasting bot
 This repository contains a simple bot meant to get you started with creating your own bot for the AI Forecasting Tournament. Go to https://www.metaculus.com/futureeval/participate/ for more info and tournament rules (and then go to the  "Getting Started" section of our [resources](https://www.metaculus.com/notebooks/38928/ai-benchmark-resources/#want-to-join-the-ai-forecasting-benchmark) page).
 
