@@ -1,4 +1,5 @@
 name: Forecast on new AI tournament questions
+# deepclock-bot: which tournaments it enters and how many questions a run takes are set in deepclock_config.py.
 
 on:
   workflow_dispatch:
