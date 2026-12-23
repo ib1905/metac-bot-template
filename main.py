@@ -1,6 +1,8 @@
 import argparse
 import asyncio
 import logging
+import os
+import sys
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -41,6 +43,15 @@ from forecasting_tools import (
     structure_output,
 )
 from integrations.keenable_searcher import KeenableSearcher
+
+# deepclock-bot: models, tournaments and the spending guard live in this module.
+from deepclock_config import (
+    cap_questions,
+    describe,
+    load_settings,
+    one_per_type,
+    spending_allowed,
+)
 
 dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
@@ -703,39 +714,60 @@ if __name__ == "__main__":
     args = parser.parse_args()
     run_mode: Literal["tournament", "metaculus_cup", "test_questions"] = args.mode
 
+    # deepclock-bot: bots win no prizes in the Metaculus Cup, so its scheduled
+    # run spends nothing unless it is switched on.
+    if (
+        run_mode == "metaculus_cup"
+        and os.environ.get("BOT_ENABLE_METACULUS_CUP", "").strip().lower() != "true"
+    ):
+        print("deepclock-bot: the Metaculus Cup run is switched off.")
+        sys.exit(0)
+
     check_environment(strict=True)
     publish_to_metaculus = True
     print_startup_banner(run_mode, will_publish=publish_to_metaculus)
 
-    # Configure the bot. The `llms=` block below is commented out to use
-    # whichever default models forecasting-tools picks based on your env vars;
-    # uncomment and edit to pin specific models.
+    # deepclock-bot: settings come from deepclock_config (defaults there,
+    # overridable with repository variables). The run stops here, before any
+    # model call, when the OpenRouter key is nearly out of credit.
+    settings = load_settings()
+    logger.info(f"deepclock-bot settings: {describe(settings)}")
+    may_spend, spend_reason = spending_allowed(settings)
+    logger.info(f"deepclock-bot spending check: {spend_reason}")
+    if not may_spend:
+        print(f"deepclock-bot: run skipped, {spend_reason}.")
+        sys.exit(0)
+
     template_bot = FallTemplateBot2026(
         research_reports_per_question=1,
-        predictions_per_research_report=5,
+        predictions_per_research_report=settings.predictions_per_question,
         use_research_summary_to_forecast=False,
         publish_reports_to_metaculus=publish_to_metaculus,
         folder_to_save_reports_to=None,
         skip_previously_forecasted_questions=True,
         extra_metadata_in_explanation=True,
-        # llms={
-        #     "default": GeneralLlm(
-        #         model="openrouter/anthropic/claude-opus-5.5",
-        #         temperature=0.3,
-        #         timeout=160,
-        #         allowed_tries=2,
-        #     ),
-        #     "summarizer": "openrouter/anthropic/claude-haiku-5.5",
-        #     "researcher": "asknews/news-summaries",
-        #     "parser": "openrouter/anthropic/claude-haiku-5.5",
-        # },
+        llms={
+            "default": GeneralLlm(
+                model=settings.forecaster,
+                temperature=0.3,
+                timeout=160,
+                allowed_tries=2,
+            ),
+            "summarizer": settings.helper,
+            "researcher": settings.researcher,
+            "parser": settings.helper,
+        },
     )
 
     # Per-mode tournament URL shown in the summary banner footer. These
     # piggyback on the forecasting_tools SDK constants and need updating
     # whenever those rotate seasons.
     TOURNAMENT_URLS = {
-        "tournament": "https://www.metaculus.com/tournament/fall-futureeval-2026/",
+        "tournament": (
+            "https://www.metaculus.com/tournament/fall-futureeval-2026/"
+            if "seasonal" in settings.tournaments
+            else "https://www.metaculus.com/tournament/minibench/"
+        ),
         "metaculus_cup": "https://www.metaculus.com/tournament/metaculus-cup-fall-2026/",
         "test_questions": "https://www.metaculus.com/tournament/bot-testing-area/",
     }
@@ -745,17 +777,35 @@ if __name__ == "__main__":
     # summary printers below.
     client = MetaculusClient()
     if run_mode == "tournament":
-        seasonal_tournament_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                client.CURRENT_AI_COMPETITION_ID, return_exceptions=True
+        # deepclock-bot: only the tournaments named in the settings, a capped
+        # number of questions per run, soonest to close first, and one event
+        # loop for the whole run.
+        tournament_ids: list[int | str] = []
+        if "seasonal" in settings.tournaments:
+            tournament_ids.append(client.CURRENT_AI_COMPETITION_ID)
+        if "minibench" in settings.tournaments:
+            tournament_ids.append(client.CURRENT_MINIBENCH_ID)
+        picked_questions: list[MetaculusQuestion] = []
+        for tournament_id in tournament_ids:
+            room_left = settings.max_questions_per_run - len(picked_questions)
+            if room_left <= 0:
+                break
+            open_questions = client.get_all_open_questions_from_tournament(
+                tournament_id
             )
+            picked_questions.extend(cap_questions(open_questions, room_left))
+        logger.info(
+            f"deepclock-bot: {len(picked_questions)} question(s) picked for this run"
         )
-        minibench_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                client.CURRENT_MINIBENCH_ID, return_exceptions=True
+        forecast_reports = (
+            asyncio.run(
+                template_bot.forecast_questions(
+                    picked_questions, return_exceptions=True
+                )
             )
+            if picked_questions
+            else []
         )
-        forecast_reports = seasonal_tournament_reports + minibench_reports
     elif run_mode == "metaculus_cup":
         # The Metaculus Cup may be uninitialized near the start of a season
         # (Jan/May/Sep). MetaculusClient.ACX_2025_TOURNAMENT = 32564 and
@@ -772,10 +822,23 @@ if __name__ == "__main__":
         # the recommended target for smoke-testing your bot.
         # https://www.metaculus.com/tournament/bot-testing-area/
         template_bot.skip_previously_forecasted_questions = False
-        forecast_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                "bot-testing-area", return_exceptions=True
+        # deepclock-bot: a few questions of different types are enough to
+        # prove the setup works end to end.
+        test_questions = one_per_type(
+            client.get_all_open_questions_from_tournament("bot-testing-area"),
+            settings.max_test_questions,
+        )
+        logger.info(
+            f"deepclock-bot: {len(test_questions)} test question(s) picked"
+        )
+        forecast_reports = (
+            asyncio.run(
+                template_bot.forecast_questions(
+                    test_questions, return_exceptions=True
+                )
             )
+            if test_questions
+            else []
         )
 
     template_bot.log_report_summary(forecast_reports)
