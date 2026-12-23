@@ -41,3 +41,13 @@ jobs:
           ASKNEWS_CLIENT_ID: ${{ secrets.ASKNEWS_CLIENT_ID }}
           ASKNEWS_SECRET: ${{ secrets.ASKNEWS_SECRET }}
           KEENABLE_API_KEY: ${{ secrets.KEENABLE_API_KEY }}
+          # deepclock-bot settings: optional repository variables (empty means the default in deepclock_config.py)
+          BOT_FORECASTER: ${{ vars.BOT_FORECASTER }}
+          BOT_HELPER: ${{ vars.BOT_HELPER }}
+          BOT_RESEARCHER: ${{ vars.BOT_RESEARCHER }}
+          BOT_PREDICTIONS_PER_QUESTION: ${{ vars.BOT_PREDICTIONS_PER_QUESTION }}
+          BOT_TOURNAMENTS: ${{ vars.BOT_TOURNAMENTS }}
+          BOT_MAX_QUESTIONS_PER_RUN: ${{ vars.BOT_MAX_QUESTIONS_PER_RUN }}
+          BOT_MAX_TEST_QUESTIONS: ${{ vars.BOT_MAX_TEST_QUESTIONS }}
+          BOT_MIN_CREDIT_USD: ${{ vars.BOT_MIN_CREDIT_USD }}
+          BOT_ENABLE_METACULUS_CUP: ${{ vars.BOT_ENABLE_METACULUS_CUP }}
